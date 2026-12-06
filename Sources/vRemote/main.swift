@@ -514,7 +514,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let currentInputSource = DoubaoAudioStateMonitor.currentInputSourceBundleID()
         let unsupportedInputSource =
             AppStorage.voiceInputHost == .automatic
-            && DoubaoAudioStateMonitor.sessionCompatibilityActive
             && currentInputSource != nil
             && VoiceInputHost.host(forBundleID: currentInputSource!) == nil
         let statusText: String
@@ -558,6 +557,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             inputMethodDetectionLimited:
                 DoubaoAudioStateMonitor.sessionCompatibilityActive,
             macMicOffNeedsVirtualDevice: macMicOffNeedsVirtualDevice,
+            unsupportedInputSource: unsupportedInputSource,
             driverAvailable: AudioPipe.shared.isOutputDeviceAvailable,
             x6Connected: x6HIDConnected || x6BLEConnected,
             chromecastConnected: chromecastHIDConnected || chromecastBLEConnected,
@@ -607,9 +607,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.x6SearchSuppressor.triggerConfigurationDidChange()
         }
         debugWindow.onVoiceInputHostChanged = { [weak self] in
-            // The monitored bundle IDs changed; re-read immediately so the
-            // status line names the newly selected input method.
-            _ = self?.doubaoAudioState.snapshotNow()
+            // The monitored bundle IDs changed; reset automatic-adoption cache
+            // and re-read immediately so the trigger and status stay in sync.
+            self?.doubaoAudioState.handleVoiceInputHostChanged()
             self?.updateStatus()
         }
         debugWindow.onRemoteMappingEnabledChanged = { [weak self] remote, enabled in

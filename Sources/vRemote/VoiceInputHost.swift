@@ -48,6 +48,10 @@ enum VoiceInputHost: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// In `automatic` mode the trigger key and style follow the active input
+    /// method rather than user overrides, so manual editing is disabled.
+    var allowsManualTriggerConfiguration: Bool { self != .automatic }
+
     var title: String {
         switch self {
         case .automatic: L10n.text("自动检测", "Automatic")

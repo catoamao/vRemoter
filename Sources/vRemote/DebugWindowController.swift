@@ -252,6 +252,7 @@ private final class ConsoleViewModel: ObservableObject {
     @Published var doubaoInput = "--"
     @Published var inputMethodDetectionLimited = false
     @Published var macMicOffNeedsVirtualDevice = false
+    @Published var unsupportedInputSource = false
     @Published var driverAvailable = false
     @Published var macLevelDB = -120.0
     @Published var remoteLevelDB = -120.0
@@ -282,6 +283,7 @@ private final class ConsoleViewModel: ObservableObject {
     var doubaoUsesVRemote: Bool { doubaoInput.contains("vRemoteDr 2ch") }
 
     func setInputTrigger(_ trigger: InputTriggerKey) {
+        guard voiceInputHost.allowsManualTriggerConfiguration else { return }
         guard inputTriggerKey != trigger else { return }
         inputTriggerKey = trigger
         AppStorage.inputTriggerKey = trigger
@@ -308,6 +310,7 @@ private final class ConsoleViewModel: ObservableObject {
     }
 
     func setVoiceTriggerStyle(_ style: VoiceTriggerStyle) {
+        guard voiceInputHost.allowsManualTriggerConfiguration else { return }
         guard voiceTriggerStyle != style else { return }
         voiceTriggerStyle = style
         AppStorage.voiceTriggerStyle = style
@@ -462,7 +465,7 @@ private final class ConsoleViewModel: ObservableObject {
 }
 
 final class DebugWindowController: NSWindowController, NSWindowDelegate {
-    private static let windowSize = NSSize(width: 775, height: 658)
+    private static let windowSize = NSSize(width: 775, height: 700)
 
     var onStopMicrophone: (() -> Void)?
     var onRestartApp: (() -> Void)?
@@ -557,6 +560,7 @@ final class DebugWindowController: NSWindowController, NSWindowDelegate {
         doubaoInput: String,
         inputMethodDetectionLimited: Bool,
         macMicOffNeedsVirtualDevice: Bool,
+        unsupportedInputSource: Bool,
         driverAvailable: Bool,
         x6Connected: Bool,
         chromecastConnected: Bool,
@@ -575,6 +579,7 @@ final class DebugWindowController: NSWindowController, NSWindowDelegate {
             self.model.doubaoInput = doubaoInput
             self.model.inputMethodDetectionLimited = inputMethodDetectionLimited
             self.model.macMicOffNeedsVirtualDevice = macMicOffNeedsVirtualDevice
+            self.model.unsupportedInputSource = unsupportedInputSource
             self.model.driverAvailable = driverAvailable
             self.model.x6Connected = x6Connected
             self.model.chromecastConnected = chromecastConnected
@@ -629,23 +634,24 @@ private struct StudioMixerView: View {
             if model.selectedPage == .mixer {
                 Spacer().frame(height: 15)
                 mixer
-                    .frame(height: 288)
+                    .frame(height: 300)
                 Spacer().frame(height: 17)
                 statusPanel
-                    .frame(height: 230)
+                    .frame(height: 243)
             } else {
                 Spacer().frame(height: 15)
                 KeyMappingView(model: model)
-                    .frame(height: 535)
+                    .frame(height: 560)
             }
-        }
-        .padding(20)
-        .frame(width: 775, height: 658)
-        .background(ConsoleTheme.panel)
-        .overlay(alignment: .bottom) {
+            Spacer().frame(height: 12)
             supportLink
-                .padding(.bottom, 8)
+                .frame(height: 16)
         }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 9)
+        .frame(width: 775, height: 700)
+        .background(ConsoleTheme.panel)
         .sheet(item: $model.activeModal) { modal in
             switch modal {
             case .permission(let kind):
@@ -687,15 +693,16 @@ private struct StudioMixerView: View {
             Image(nsImage: LogoAsset.image)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 45, height: 45)
+                .frame(width: 34, height: 34)
             VStack(alignment: .leading, spacing: 1) {
                 Text("vRemoter")
-                    .font(.system(size: 24, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(ConsoleTheme.text)
                 Text(versionLabel)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(ConsoleTheme.secondary)
             }
+            Spacer().frame(width: 10)
             ConsolePageSelector(selection: $model.selectedPage)
                 .frame(width: 202)
             Spacer()
@@ -917,12 +924,14 @@ private struct KeyMappingView: View {
     var body: some View {
         VStack(spacing: 14) {
             triggerPanel
-                .frame(height: 116)
+                .frame(minHeight: 116)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 14) {
                 devicePanel
                     .frame(width: 238)
                 mappingPanel
             }
+            .frame(minHeight: 0, maxHeight: .infinity)
         }
     }
 
@@ -962,6 +971,18 @@ private struct KeyMappingView: View {
                             "请手动确认输入法的录音设备是 vRemoteDr 2ch。",
                             "Compatibility mode (macOS 13) cannot verify which mic the " +
                             "input method uses; confirm it records from vRemoteDr 2ch."
+                        ),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(ConsoleTheme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.unsupportedInputSource {
+                    Label(
+                        L10n.text(
+                            "当前输入源不支持语音键触发，请切到豆包或微信输入法。",
+                            "Active input source cannot trigger voice; switch to Doubao or WeChat Input Method."
                         ),
                         systemImage: "exclamationmark.triangle.fill"
                     )
@@ -1014,7 +1035,10 @@ private struct KeyMappingView: View {
                 }
                 .labelsHidden()
                 .frame(width: 168)
-                .disabled(model.remoteStreaming)
+                .disabled(
+                    model.remoteStreaming
+                        || !model.voiceInputHost.allowsManualTriggerConfiguration
+                )
 
                 Picker(
                     L10n.text("触发方式", "Trigger style"),
@@ -1029,8 +1053,23 @@ private struct KeyMappingView: View {
                 }
                 .labelsHidden()
                 .frame(width: 168)
-                .disabled(model.remoteStreaming)
+                .disabled(
+                    model.remoteStreaming
+                        || !model.voiceInputHost.allowsManualTriggerConfiguration
+                )
 
+                if !model.voiceInputHost.allowsManualTriggerConfiguration {
+                    Text(L10n.text(
+                        "自动检测模式下随输入法切换",
+                        "Follows active input method"
+                    ))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ConsoleTheme.secondary)
+                } else if model.remoteStreaming {
+                    Text(L10n.text("录音结束后可修改", "Stop recording to change"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ConsoleTheme.tertiary)
+                }
                 if model.inputTriggerKey == .function {
                     Label(
                         L10n.text("Fn 需在本机测试", "Test Fn on this Mac"),
@@ -1038,14 +1077,11 @@ private struct KeyMappingView: View {
                     )
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(ConsoleTheme.amber)
-                } else if model.remoteStreaming {
-                    Text(L10n.text("录音结束后可修改", "Stop recording to change"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(ConsoleTheme.tertiary)
                 }
             }
         }
         .padding(.horizontal, 19)
+        .padding(.vertical, 14)
         .background(panelBackground(ConsoleTheme.surface, radius: 17))
     }
 
@@ -1455,13 +1491,13 @@ private struct RemoteProductImage: View {
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 112, height: 304)
+                        .frame(width: 98, height: 266)
                 } else {
                     Image(nsImage: image)
                         .resizable()
                         .interpolation(.high)
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 92, height: 260)
+                        .frame(width: 84, height: 238)
                 }
             } else {
                 Label(

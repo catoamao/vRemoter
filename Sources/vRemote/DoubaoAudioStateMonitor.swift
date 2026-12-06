@@ -66,12 +66,32 @@ final class DoubaoAudioStateMonitor {
         let objectID: AudioObjectID
     }
 
+    private let configuredHostProvider: () -> VoiceInputHost
+    private let currentInputSourceProvider: () -> String?
+    private let isBundleRunningProvider: (String) -> Bool
+
     private var started = false
     private var bindings = [String: Binding]()
     private var monitoredBundleIDs = [String]()
     private var lastSnapshot: Snapshot?
     private var compatPollTimer: Timer?
+    private var inputSourceObserver: NSObjectProtocol?
     private var lastAutomaticAdoptedBundleID: String?
+
+    init(
+        configuredHost: @escaping () -> VoiceInputHost = { AppStorage.voiceInputHost },
+        currentInputSource: @escaping () -> String? = {
+            DoubaoAudioStateMonitor.currentInputSourceBundleID()
+        },
+        isBundleRunning: @escaping (String) -> Bool = { bundleID in
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .contains { !$0.isTerminated }
+        }
+    ) {
+        self.configuredHostProvider = configuredHost
+        self.currentInputSourceProvider = currentInputSource
+        self.isBundleRunningProvider = isBundleRunning
+    }
 
     /// Bundle ID of the input method that produced the current snapshot, when
     /// one is bound. Used for diagnostics and for the status line.
@@ -106,6 +126,22 @@ final class DoubaoAudioStateMonitor {
         guard !started else { return }
         started = true
 
+        inputSourceObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name(
+                kTISNotifySelectedKeyboardInputSourceChanged as String
+            ),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.started else { return }
+            self.syncTriggerToCurrentInputSource()
+            if Self.sessionCompatibilityActive {
+                self.publishCurrentSnapshot(force: false)
+            } else {
+                self.refreshBindingAndPublish(force: false)
+            }
+        }
+
         guard !Self.sessionCompatibilityActive else {
             print(
                 "[DOUBAO-STATE] 兼容模式：进程级 CoreAudio 检测不可用，" +
@@ -132,6 +168,7 @@ final class DoubaoAudioStateMonitor {
         if status != noErr {
             print("[DOUBAO-STATE] 无法监听音频进程列表: \(Self.describe(status))")
         }
+        syncTriggerToCurrentInputSource()
         refreshBindingAndPublish(force: true)
     }
 
@@ -140,6 +177,10 @@ final class DoubaoAudioStateMonitor {
         started = false
         compatPollTimer?.invalidate()
         compatPollTimer = nil
+        if let inputSourceObserver {
+            DistributedNotificationCenter.default().removeObserver(inputSourceObserver)
+            self.inputSourceObserver = nil
+        }
         unbindAll()
 
         var address = Self.processListAddress
@@ -169,7 +210,7 @@ final class DoubaoAudioStateMonitor {
     }
 
     private func refreshBindingsIfNeeded() {
-        let wanted = AppStorage.voiceInputHost.bundleIDs
+        let wanted = configuredHostProvider().bundleIDs
         if wanted != monitoredBundleIDs {
             print("[DOUBAO-STATE] 监听目标变更 \(monitoredBundleIDs) → \(wanted)")
             unbindAll()
@@ -341,8 +382,12 @@ final class DoubaoAudioStateMonitor {
     /// is actually typing with, so the current keyboard input source is
     /// consulted first instead of always binding the first configured host.
     private func readCompatSnapshot() -> Snapshot {
-        let inputSourceBundleID = Self.currentInputSourceBundleID()
-        for bundleID in Self.preferredBundleIDs(for: AppStorage.voiceInputHost) {
+        let configuredHost = configuredHostProvider()
+        let inputSourceBundleID = currentInputSourceProvider()
+        for bundleID in Self.preferredBundleIDs(
+            for: configuredHost,
+            currentInputSource: inputSourceBundleID
+        ) {
             guard let app = NSRunningApplication.runningApplications(
                 withBundleIdentifier: bundleID
             ).first(where: { !$0.isTerminated }) else { continue }
@@ -358,7 +403,7 @@ final class DoubaoAudioStateMonitor {
             // trigger style and host binding in sync. Explicit host choices
             // and plain keyboard layouts are left alone.
             if let adopted = VoiceInputHost.automaticAdoption(
-                configured: AppStorage.voiceInputHost,
+                configured: configuredHost,
                 detectedBundleID: bundleID,
                 inputSourceBundleID: inputSourceBundleID,
                 lastAdoptedBundleID: lastAutomaticAdoptedBundleID
@@ -372,7 +417,7 @@ final class DoubaoAudioStateMonitor {
             }
 
             if bundleID == VoiceInputHost.weType.bundleIDs.first,
-               AppStorage.voiceInputHost != .automatic,
+               configuredHost != .automatic,
                AppStorage.inputTriggerKey != .function
             {
                 print(
@@ -396,13 +441,32 @@ final class DoubaoAudioStateMonitor {
 
     /// Configured hosts, with the currently selected input source moved first
     /// when `automatic` mode covers it.
-    static func preferredBundleIDs(for host: VoiceInputHost) -> [String] {
+    static func preferredBundleIDs(
+        for host: VoiceInputHost,
+        currentInputSource: String? = currentInputSourceBundleID()
+    ) -> [String] {
         let configured = host.bundleIDs
         guard host == .automatic,
-              let current = currentInputSourceBundleID(),
+              let current = currentInputSource,
               configured.contains(current)
         else { return configured }
         return [current] + configured.filter { $0 != current }
+    }
+
+    /// Clears cached automatic-adoption state after the user changes
+    /// `voiceInputHost` (for example, switching from a fixed host back into
+    /// `automatic`), then re-evaluates the active input source immediately.
+    func handleVoiceInputHostChanged() {
+        lastAutomaticAdoptedBundleID = nil
+        if configuredHostProvider() == .automatic {
+            syncTriggerToCurrentInputSource()
+        }
+        guard started else { return }
+        if Self.sessionCompatibilityActive {
+            publishCurrentSnapshot(force: false)
+        } else {
+            refreshBindingAndPublish(force: false)
+        }
     }
 
     /// Called by the coordinator at the exact moment a voice session opens.
@@ -410,15 +474,13 @@ final class DoubaoAudioStateMonitor {
     /// matching host's trigger before the first synthetic key is emitted.
     /// A plain keyboard layout is reported but never changes the trigger.
     func syncTriggerToCurrentInputSource() {
-        guard AppStorage.voiceInputHost == .automatic else { return }
-        guard Self.sessionCompatibilityActive else { return }
+        guard configuredHostProvider() == .automatic else { return }
 
-        let inputSource = Self.currentInputSourceBundleID()
-        let detected = Self.preferredBundleIDs(for: .automatic).first { bundleID in
-            NSRunningApplication.runningApplications(
-                withBundleIdentifier: bundleID
-            ).contains { !$0.isTerminated }
-        }
+        let inputSource = currentInputSourceProvider()
+        let detected = Self.preferredBundleIDs(
+            for: .automatic,
+            currentInputSource: inputSource
+        ).first(where: isBundleRunningProvider)
 
         guard let detected else { return }
         if let adopted = VoiceInputHost.automaticAdoption(

@@ -136,9 +136,9 @@ final class X6SearchSuppressor {
     }
 
     func triggerConfigurationDidChange() {
-        triggerKeysDown.removeAll()
-        comboTainted.removeAll()
-        notifiedDown.removeAll()
+        // Keep any physically held keys in `triggerKeysDown` / `notifiedDown` /
+        // `comboTainted` intact so switching input sources mid-hold still
+        // pairs the release edge with the original DOWN.
         print("[INPUT-TRIGGER] listening for \(AppStorage.inputTriggerKey.title)")
     }
 
@@ -161,7 +161,7 @@ final class X6SearchSuppressor {
         return codes
     }()
 
-    private func observeTriggerEvent(
+    func observeTriggerEvent(
         type: CGEventType,
         event: CGEvent,
         isSynthetic: Bool
@@ -196,7 +196,9 @@ final class X6SearchSuppressor {
         }
 
         let trigger = AppStorage.inputTriggerKey
-        guard trigger.keyCodes.contains(keyCode) else { return }
+        guard trigger.keyCodes.contains(keyCode)
+            || triggerKeysDown.contains(keyCode)
+        else { return }
 
         // macOS normally reports modifier edges as `flagsChanged`, but on
         // some keyboards/input-method paths the DOWN edge arrives as a plain

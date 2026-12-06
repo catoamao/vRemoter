@@ -1,5 +1,6 @@
 #if DEBUG
 import CoreAudio
+import CoreGraphics
 import Foundation
 
 enum VoiceSessionSelfTest {
@@ -170,6 +171,9 @@ enum VoiceSessionSelfTest {
         testSessionLocksPushToTalkAgainstGlobalChange(checks)
         testSessionLocksTapToggleAgainstGlobalChange(checks)
         testRemoteStopUsesLockedPushToTalkStyle(checks)
+        testManualTriggerPolicy(checks)
+        testMonitorSyncAndHostSwitchCacheReset(checks)
+        testSuppressorPreservesHeldKeyAcrossTriggerChange(checks)
         emit("[SELF-TEST] completed failures=\(checks.failures)")
         return checks.failures == 0
     }
@@ -589,6 +593,113 @@ enum VoiceSessionSelfTest {
         c.expect(
             h.triggerEvents == ["down:function", "up:function", "tap:option"],
             "a new session uses the new global configuration after close"
+        )
+    }
+
+    private static func testManualTriggerPolicy(_ c: CheckContext) {
+        c.expect(
+            !VoiceInputHost.automatic.allowsManualTriggerConfiguration,
+            "automatic mode disallows manual trigger configuration"
+        )
+        c.expect(
+            VoiceInputHost.doubao.allowsManualTriggerConfiguration
+                && VoiceInputHost.weType.allowsManualTriggerConfiguration,
+            "explicit host selections allow manual trigger configuration"
+        )
+    }
+
+    private static func testMonitorSyncAndHostSwitchCacheReset(
+        _ c: CheckContext
+    ) {
+        let doubao = VoiceInputHost.doubao.bundleIDs.first!
+        var configuredHost: VoiceInputHost = .automatic
+        var inputSource: String? = doubao
+        var adoptedHosts = [VoiceInputHost]()
+
+        let monitor = DoubaoAudioStateMonitor(
+            configuredHost: { configuredHost },
+            currentInputSource: { inputSource },
+            isBundleRunning: { $0 == doubao }
+        )
+        monitor.onAutomaticHostAdopted = { adoptedHosts.append($0) }
+
+        monitor.syncTriggerToCurrentInputSource()
+        c.expect(
+            adoptedHosts == [.doubao],
+            "initial automatic sync adopts active Doubao host"
+        )
+
+        monitor.syncTriggerToCurrentInputSource()
+        c.expect(
+            adoptedHosts == [.doubao],
+            "repeated sync without input-source change does not re-emit"
+        )
+
+        configuredHost = .weType
+        monitor.handleVoiceInputHostChanged()
+        configuredHost = .automatic
+        monitor.handleVoiceInputHostChanged()
+        c.expect(
+            adoptedHosts == [.doubao, .doubao],
+            "returning to automatic clears adoption cache and re-adopts Doubao"
+        )
+
+        inputSource = "com.apple.keyboardlayout.all"
+        monitor.syncTriggerToCurrentInputSource()
+        c.expect(
+            adoptedHosts == [.doubao, .doubao],
+            "plain keyboard layout does not trigger automatic host adoption"
+        )
+    }
+
+    private static func testSuppressorPreservesHeldKeyAcrossTriggerChange(
+        _ c: CheckContext
+    ) {
+        let savedKey = AppStorage.inputTriggerKey
+        defer { AppStorage.inputTriggerKey = savedKey }
+
+        AppStorage.inputTriggerKey = .option
+        let suppressor = X6SearchSuppressor()
+        var downCount = 0
+        var upCount = 0
+        suppressor.onTriggerDownObserved = { _ in downCount += 1 }
+        suppressor.onTriggerUpObserved = { _ in upCount += 1 }
+
+        if let downEvent = CGEvent(
+            keyboardEventSource: nil,
+            virtualKey: InputTriggerKey.option.primaryKeyCode,
+            keyDown: true
+        ) {
+            downEvent.flags = .maskAlternate
+            suppressor.observeTriggerEvent(
+                type: .flagsChanged,
+                event: downEvent,
+                isSynthetic: false
+            )
+        }
+        c.expect(
+            downCount == 1,
+            "physical Option press notifies trigger DOWN"
+        )
+
+        AppStorage.inputTriggerKey = .function
+        suppressor.triggerConfigurationDidChange()
+
+        if let upEvent = CGEvent(
+            keyboardEventSource: nil,
+            virtualKey: InputTriggerKey.option.primaryKeyCode,
+            keyDown: false
+        ) {
+            upEvent.flags = []
+            suppressor.observeTriggerEvent(
+                type: .flagsChanged,
+                event: upEvent,
+                isSynthetic: false
+            )
+        }
+        c.expect(
+            upCount == 1,
+            "releasing Option after mid-hold switch to Fn still notifies trigger UP"
         )
     }
 }
