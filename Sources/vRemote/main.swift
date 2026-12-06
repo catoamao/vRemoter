@@ -505,12 +505,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // WeChat Input Method has no microphone picker and records from the
         // system default input device, so the virtual device has to be selected
         // there before the remote audio can reach it.
+        let defaultInputIsVRemote = AudioPipe.defaultInputDeviceName() == "vRemoteDr 2ch"
         let needsDefaultInputDevice =
             doubaoAudioState.activeHostBundleID == VoiceInputHost.weType.bundleIDs.first
-            && AudioPipe.defaultInputDeviceName() != "vRemoteDr 2ch"
+            && !defaultInputIsVRemote
+        let macMicOffNeedsVirtualDevice =
+            !AudioPipe.shared.isMacInputEnabled && !defaultInputIsVRemote
+        let currentInputSource = DoubaoAudioStateMonitor.currentInputSourceBundleID()
+        let unsupportedInputSource =
+            AppStorage.voiceInputHost == .automatic
+            && DoubaoAudioStateMonitor.sessionCompatibilityActive
+            && currentInputSource != nil
+            && VoiceInputHost.host(forBundleID: currentInputSource!) == nil
         let statusText: String
-        if doubaoSnapshot.isRecording && !doubaoUsesVRemote {
+        if unsupportedInputSource {
+            statusText = L10n.text(
+                "当前输入源不支持语音键触发",
+                "Input source cannot trigger voice"
+            )
+        } else if doubaoSnapshot.isRecording && !doubaoUsesVRemote {
             statusText = "\(hostLabel) · " + L10n.text("输入设备错误", "wrong input device")
+        } else if macMicOffNeedsVirtualDevice {
+            statusText = L10n.text(
+                "请把系统输入设备设为 vRemoteDr 2ch",
+                "Set system input to vRemoteDr 2ch"
+            )
         } else if remoteStreaming {
             statusText = L10n.text("遥控器录音中", "Remote recording")
         } else if needsDefaultInputDevice {
@@ -536,6 +555,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             remoteInputEnabled: AudioPipe.shared.isRemoteInputEnabled,
             doubaoIsRecording: doubaoSnapshot.isRecording,
             doubaoInput: doubaoSnapshot.deviceSummary,
+            inputMethodDetectionLimited:
+                DoubaoAudioStateMonitor.sessionCompatibilityActive,
+            macMicOffNeedsVirtualDevice: macMicOffNeedsVirtualDevice,
             driverAvailable: AudioPipe.shared.isOutputDeviceAvailable,
             x6Connected: x6HIDConnected || x6BLEConnected,
             chromecastConnected: chromecastHIDConnected || chromecastBLEConnected,
@@ -573,6 +595,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.openPreferredRemoteMicrophone()
             }
             self?.updateStatus()
+        }
+        x6Session.onSessionWillOpen = { [weak self] in
+            self?.doubaoAudioState.syncTriggerToCurrentInputSource()
         }
         doubaoAudioState.onAutomaticHostAdopted = { [weak self] host in
             self?.debugWindow.adoptAutomaticHost(host)

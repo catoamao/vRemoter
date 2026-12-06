@@ -47,6 +47,7 @@ enum VoiceSessionSelfTest {
         var closeRequestCount = 0
         var openResults = [RemoteMicrophoneOpenResult]()
         var preferredRemote: VoiceRemoteID? = .chromecast
+        var sessionWillOpenCount = 0
 
         init(
             initialState: DoubaoAudioStateMonitor.State = .inactive,
@@ -87,6 +88,9 @@ enum VoiceSessionSelfTest {
             }
             coordinator.onMicrophoneCloseRequested = { [weak self] in
                 self?.closeRequestCount += 1
+            }
+            coordinator.onSessionWillOpen = { [weak self] in
+                self?.sessionWillOpenCount += 1
             }
             coordinator.start()
         }
@@ -146,6 +150,7 @@ enum VoiceSessionSelfTest {
         testDisconnectClosesSession(checks)
         testDisconnectKeepsSessionWithReplacement(checks)
         testAutomaticHostAdoption(checks)
+        testSessionOpenHookFiresOnce(checks)
         emit("[SELF-TEST] completed failures=\(checks.failures)")
         return checks.failures == 0
     }
@@ -469,6 +474,20 @@ enum VoiceSessionSelfTest {
                 && VoiceInputDefaults.triggerKey(for: .doubao) == .option
                 && VoiceInputDefaults.triggerStyle(for: .doubao) == .tapToggle,
             "adopted hosts carry the matching trigger defaults"
+        )
+    }
+
+    private static func testSessionOpenHookFiresOnce(_ c: CheckContext) {
+        let h = Harness()
+        h.beginChromecastPress()
+        c.expect(
+            h.sessionWillOpenCount == 1,
+            "session-open hook resolves the trigger exactly once"
+        )
+        h.endChromecastPress()
+        c.expect(
+            h.sessionWillOpenCount == 1,
+            "session-open hook is not re-read when the session closes"
         )
     }
 }

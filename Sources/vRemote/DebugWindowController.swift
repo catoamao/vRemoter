@@ -250,6 +250,8 @@ private final class ConsoleViewModel: ObservableObject {
     @Published var remoteInputEnabled = true
     @Published var doubaoIsRecording = false
     @Published var doubaoInput = "--"
+    @Published var inputMethodDetectionLimited = false
+    @Published var macMicOffNeedsVirtualDevice = false
     @Published var driverAvailable = false
     @Published var macLevelDB = -120.0
     @Published var remoteLevelDB = -120.0
@@ -553,6 +555,8 @@ final class DebugWindowController: NSWindowController, NSWindowDelegate {
         remoteInputEnabled: Bool,
         doubaoIsRecording: Bool,
         doubaoInput: String,
+        inputMethodDetectionLimited: Bool,
+        macMicOffNeedsVirtualDevice: Bool,
         driverAvailable: Bool,
         x6Connected: Bool,
         chromecastConnected: Bool,
@@ -569,6 +573,8 @@ final class DebugWindowController: NSWindowController, NSWindowDelegate {
             self.model.remoteInputEnabled = remoteInputEnabled
             self.model.doubaoIsRecording = doubaoIsRecording
             self.model.doubaoInput = doubaoInput
+            self.model.inputMethodDetectionLimited = inputMethodDetectionLimited
+            self.model.macMicOffNeedsVirtualDevice = macMicOffNeedsVirtualDevice
             self.model.driverAvailable = driverAvailable
             self.model.x6Connected = x6Connected
             self.model.chromecastConnected = chromecastConnected
@@ -786,15 +792,21 @@ private struct StudioMixerView: View {
         VStack(spacing: 0) {
             StatusRow(
                 title: L10n.text("豆包输入设备", "Doubao input"),
-                value: model.doubaoIsRecording
-                    ? (model.doubaoUsesVRemote
-                        ? L10n.text("vRemoteDr 2ch · 录音中", "vRemoteDr 2ch · Recording")
-                        : model.doubaoInput)
-                    : L10n.text("当前未录音", "Not recording"),
-                tone: model.doubaoIsRecording && !model.doubaoUsesVRemote ? .error : .good,
-                action: model.doubaoIsRecording && !model.doubaoUsesVRemote
-                    ? L10n.text("设置方法", "Fix settings")
-                    : nil,
+                value: model.inputMethodDetectionLimited
+                    ? L10n.text("兼容模式 · 无法自动检测", "Compatibility · undetectable")
+                    : model.doubaoIsRecording
+                        ? (model.doubaoUsesVRemote
+                            ? L10n.text("vRemoteDr 2ch · 录音中", "vRemoteDr 2ch · Recording")
+                            : model.doubaoInput)
+                        : L10n.text("当前未录音", "Not recording"),
+                tone: model.inputMethodDetectionLimited
+                    ? .warning
+                    : (model.doubaoIsRecording && !model.doubaoUsesVRemote ? .error : .good),
+                action: model.inputMethodDetectionLimited
+                    ? L10n.text("说明", "Details")
+                    : (model.doubaoIsRecording && !model.doubaoUsesVRemote
+                        ? L10n.text("设置方法", "Fix settings")
+                        : nil),
                 onAction: { model.activeModal = .permission(.doubaoInput) }
             )
             StatusRow(
@@ -941,6 +953,34 @@ private struct KeyMappingView: View {
                     )
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(ConsoleTheme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.inputMethodDetectionLimited {
+                    Label(
+                        L10n.text(
+                            "兼容模式（macOS 13）无法自动检测输入法是否误用内建麦克风；" +
+                            "请手动确认输入法的录音设备是 vRemoteDr 2ch。",
+                            "Compatibility mode (macOS 13) cannot verify which mic the " +
+                            "input method uses; confirm it records from vRemoteDr 2ch."
+                        ),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(ConsoleTheme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.macMicOffNeedsVirtualDevice {
+                    Label(
+                        L10n.text(
+                            "MacBook 麦克风已关闭，但系统默认输入不是 vRemoteDr 2ch；" +
+                            "输入法会录到静音/内建麦克风。请在 系统设置 → 声音 → 输入 切换。",
+                            "Mac mic is off but system input is not vRemoteDr 2ch; the " +
+                            "input method will hear silence. Change  System Settings → Sound → Input."
+                        ),
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
                 }
             }

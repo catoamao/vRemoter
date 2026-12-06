@@ -152,6 +152,11 @@ final class X6SessionCoordinator {
 
     // MARK: - ATVV transport
 
+    /// One-shot hook invoked at the exact moment a session opens, before any
+    /// synthetic trigger is emitted. Compatibility mode uses it to read the
+    /// live keyboard input source instead of relying on the 2s poll cache.
+    var onSessionWillOpen: (() -> Void)?
+
     func remoteAudioStarted(
         remote: VoiceRemoteID,
         reason: UInt8,
@@ -625,6 +630,7 @@ final class X6SessionCoordinator {
     // MARK: - State transitions
 
     private func beginOpeningWithoutRemote() {
+        onSessionWillOpen?()
         generation &+= 1
         cancelScheduledWork()
         phase = .opening
@@ -641,6 +647,10 @@ final class X6SessionCoordinator {
         sendTrigger: Bool,
         requestTransportImmediately: Bool
     ) {
+        // Resolve the trigger from the live input source before this session
+        // emits anything. Once open, the trigger is fixed for the whole
+        // session so a push-to-talk DOWN always pairs with the same UP.
+        onSessionWillOpen?()
         generation &+= 1
         cancelScheduledWork()
         phase = .opening

@@ -405,6 +405,50 @@ final class DoubaoAudioStateMonitor {
         return [current] + configured.filter { $0 != current }
     }
 
+    /// Called by the coordinator at the exact moment a voice session opens.
+    /// Reads the live input source (never the 2s poll cache) and adopts the
+    /// matching host's trigger before the first synthetic key is emitted.
+    /// A plain keyboard layout is reported but never changes the trigger.
+    func syncTriggerToCurrentInputSource() {
+        guard AppStorage.voiceInputHost == .automatic else { return }
+        guard Self.sessionCompatibilityActive else { return }
+
+        let inputSource = Self.currentInputSourceBundleID()
+        let detected = Self.preferredBundleIDs(for: .automatic).first { bundleID in
+            NSRunningApplication.runningApplications(
+                withBundleIdentifier: bundleID
+            ).contains { !$0.isTerminated }
+        }
+
+        guard let detected else { return }
+        if let adopted = VoiceInputHost.automaticAdoption(
+            configured: .automatic,
+            detectedBundleID: detected,
+            inputSourceBundleID: inputSource,
+            lastAdoptedBundleID: lastAutomaticAdoptedBundleID
+        ) {
+            lastAutomaticAdoptedBundleID = detected
+            print(
+                "[DOUBAO-STATE] 触发瞬间同步输入法 → \(adopted.title) " +
+                "(inputSource=\(inputSource ?? "未知"))"
+            )
+            onAutomaticHostAdopted?(adopted)
+            return
+        }
+
+        // The input source is a plain layout (ABC/U.S.) or the running host
+        // does not match it. Keep the last usable trigger but make the
+        // limitation explicit in the log; the menu bar warns as well.
+        if let inputSource,
+           VoiceInputHost.host(forBundleID: inputSource) == nil
+        {
+            print(
+                "[DOUBAO-STATE] ⚠️ 当前输入源 \(inputSource) " +
+                "不支持语音键触发，沿用上次的触发键/方式"
+            )
+        }
+    }
+
     /// Bundle ID of the keyboard input source the user is currently typing
     /// with, or nil when it cannot be determined.
     static func currentInputSourceBundleID() -> String? {
