@@ -71,6 +71,7 @@ final class DoubaoAudioStateMonitor {
     private var monitoredBundleIDs = [String]()
     private var lastSnapshot: Snapshot?
     private var compatPollTimer: Timer?
+    private var lastAutomaticAdoptedBundleID: String?
 
     /// Bundle ID of the input method that produced the current snapshot, when
     /// one is bound. Used for diagnostics and for the status line.
@@ -81,6 +82,11 @@ final class DoubaoAudioStateMonitor {
     }
 
     var onSnapshotChanged: ((Snapshot) -> Void)?
+
+    /// Compatibility + automatic mode: the current input source switched to a
+    /// supported input method. The app should adopt that host's trigger key
+    /// and style, without changing the user's `automatic` selection.
+    var onAutomaticHostAdopted: ((VoiceInputHost) -> Void)?
 
     private lazy var processListListener: AudioObjectPropertyListenerBlock = {
         [weak self] _, _ in
@@ -335,6 +341,7 @@ final class DoubaoAudioStateMonitor {
     /// is actually typing with, so the current keyboard input source is
     /// consulted first instead of always binding the first configured host.
     private func readCompatSnapshot() -> Snapshot {
+        let inputSourceBundleID = Self.currentInputSourceBundleID()
         for bundleID in Self.preferredBundleIDs(for: AppStorage.voiceInputHost) {
             guard let app = NSRunningApplication.runningApplications(
                 withBundleIdentifier: bundleID
@@ -342,17 +349,37 @@ final class DoubaoAudioStateMonitor {
             if activeHostBundleID != bundleID {
                 print(
                     "[DOUBAO-STATE] 兼容模式绑定输入法 host=\(bundleID) " +
-                    "inputSource=\(Self.currentInputSourceBundleID() ?? "未知")"
+                    "inputSource=\(inputSourceBundleID ?? "未知")"
                 )
-                if bundleID == VoiceInputHost.weType.bundleIDs.first,
-                   AppStorage.inputTriggerKey != .function
-                {
-                    print(
-                        "[DOUBAO-STATE] ⚠️ 当前输入法为微信输入法，" +
-                        "但触发键仍是 \(AppStorage.inputTriggerKey.title)；" +
-                        "微信输入法只响应 Fn，且需要系统默认输入设备为 vRemoteDr 2ch"
-                    )
-                }
+            }
+
+            // Automatic mode must follow the input method the user actually
+            // switched to. Adopting its defaults here keeps the trigger key,
+            // trigger style and host binding in sync. Explicit host choices
+            // and plain keyboard layouts are left alone.
+            if let adopted = VoiceInputHost.automaticAdoption(
+                configured: AppStorage.voiceInputHost,
+                detectedBundleID: bundleID,
+                inputSourceBundleID: inputSourceBundleID,
+                lastAdoptedBundleID: lastAutomaticAdoptedBundleID
+            ) {
+                lastAutomaticAdoptedBundleID = bundleID
+                print(
+                    "[DOUBAO-STATE] 自动检测切换输入法 → \(adopted.title)，" +
+                    "同步触发键/触发方式"
+                )
+                onAutomaticHostAdopted?(adopted)
+            }
+
+            if bundleID == VoiceInputHost.weType.bundleIDs.first,
+               AppStorage.voiceInputHost != .automatic,
+               AppStorage.inputTriggerKey != .function
+            {
+                print(
+                    "[DOUBAO-STATE] ⚠️ 当前输入法为微信输入法，" +
+                    "但触发键仍是 \(AppStorage.inputTriggerKey.title)；" +
+                    "微信输入法只响应 Fn，且需要系统默认输入设备为 vRemoteDr 2ch"
+                )
             }
             activeHostBundleID = bundleID
             return Snapshot(

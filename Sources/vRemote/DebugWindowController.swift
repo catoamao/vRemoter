@@ -311,6 +311,25 @@ private final class ConsoleViewModel: ObservableObject {
         AppStorage.voiceTriggerStyle = style
     }
 
+    /// Compatibility-mode automatic detection found the user's active input
+    /// method. Align the trigger without changing the user's `automatic`
+    /// selection, so switching input methods keeps voice input working.
+    func adoptAutomaticHost(_ host: VoiceInputHost) {
+        var triggerChanged = false
+        if let key = VoiceInputDefaults.triggerKey(for: host), inputTriggerKey != key {
+            inputTriggerKey = key
+            AppStorage.inputTriggerKey = key
+            triggerChanged = true
+        }
+        if let style = VoiceInputDefaults.triggerStyle(for: host),
+           voiceTriggerStyle != style
+        {
+            voiceTriggerStyle = style
+            AppStorage.voiceTriggerStyle = style
+        }
+        if triggerChanged { onInputTriggerChanged?() }
+    }
+
     func setRemoteMappingEnabled(_ enabled: Bool, remote: SupportedRemoteID) {
         RemoteMappingStore.shared.setEnabled(enabled, for: remote)
         onRemoteMappingEnabledChanged?(remote, enabled)
@@ -453,6 +472,12 @@ final class DebugWindowController: NSWindowController, NSWindowDelegate {
 
     private let model = ConsoleViewModel()
     private var permissionTimer: Timer?
+
+    /// Called by the compatibility-mode monitor when automatic detection
+    /// follows the user's input-method switch.
+    func adoptAutomaticHost(_ host: VoiceInputHost) {
+        model.adoptAutomaticHost(host)
+    }
 
     init() {
         let windowSize = Self.windowSize

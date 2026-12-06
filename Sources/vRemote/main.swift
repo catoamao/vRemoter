@@ -574,6 +574,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self?.updateStatus()
         }
+        doubaoAudioState.onAutomaticHostAdopted = { [weak self] host in
+            self?.debugWindow.adoptAutomaticHost(host)
+            self?.updateStatus()
+        }
         debugWindow.onInputTriggerChanged = { [weak self] in
             self?.x6SearchSuppressor.triggerConfigurationDidChange()
         }

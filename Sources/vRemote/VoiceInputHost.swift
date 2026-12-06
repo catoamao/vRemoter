@@ -72,6 +72,33 @@ enum VoiceInputHost: String, CaseIterable, Identifiable {
         }
         return nil
     }
+
+    /// The concrete host behind an input-source bundle ID, if supported.
+    static func host(forBundleID bundleID: String) -> VoiceInputHost? {
+        [VoiceInputHost.doubao, .weType].first { $0.bundleIDs.contains(bundleID) }
+    }
+
+    /// Compatibility-mode automatic adoption.
+    ///
+    /// On macOS < 14.2 we cannot tell which input method is recording, so the
+    /// current keyboard input source is the only live signal. When the user
+    /// selected `automatic`, follow that signal by adopting the matching
+    /// trigger defaults. Explicit host selections are left untouched, and
+    /// plain keyboard layouts (e.g. ABC / U.S.) must not change anything.
+    static func automaticAdoption(
+        configured: VoiceInputHost,
+        detectedBundleID: String?,
+        inputSourceBundleID: String?,
+        lastAdoptedBundleID: String?
+    ) -> VoiceInputHost? {
+        guard configured == .automatic,
+              let detectedBundleID,
+              detectedBundleID == inputSourceBundleID,
+              detectedBundleID != lastAdoptedBundleID,
+              let host = host(forBundleID: detectedBundleID)
+        else { return nil }
+        return host
+    }
 }
 
 /// Trigger defaults that mirror each input method's own voice shortcut, so the

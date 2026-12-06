@@ -145,6 +145,7 @@ enum VoiceSessionSelfTest {
         testCompatComboCancelsOpening(checks)
         testDisconnectClosesSession(checks)
         testDisconnectKeepsSessionWithReplacement(checks)
+        testAutomaticHostAdoption(checks)
         emit("[SELF-TEST] completed failures=\(checks.failures)")
         return checks.failures == 0
     }
@@ -419,6 +420,55 @@ enum VoiceSessionSelfTest {
         c.expect(
             h.triggerTapCount == 1,
             "replacement does not synthesize another toggle"
+        )
+    }
+
+    private static func testAutomaticHostAdoption(_ c: CheckContext) {
+        let weType = VoiceInputHost.weType.bundleIDs.first!
+        let doubao = VoiceInputHost.doubao.bundleIDs.first!
+
+        c.expect(
+            VoiceInputHost.automaticAdoption(
+                configured: .automatic,
+                detectedBundleID: weType,
+                inputSourceBundleID: weType,
+                lastAdoptedBundleID: nil
+            ) == .weType,
+            "automatic adopts WeChat Input Method when it is the input source"
+        )
+        c.expect(
+            VoiceInputHost.automaticAdoption(
+                configured: .automatic,
+                detectedBundleID: weType,
+                inputSourceBundleID: weType,
+                lastAdoptedBundleID: weType
+            ) == nil,
+            "automatic does not re-adopt the same input method"
+        )
+        c.expect(
+            VoiceInputHost.automaticAdoption(
+                configured: .automatic,
+                detectedBundleID: doubao,
+                inputSourceBundleID: "com.apple.keyboardlayout.all",
+                lastAdoptedBundleID: nil
+            ) == nil,
+            "plain keyboard layouts do not change the automatic host"
+        )
+        c.expect(
+            VoiceInputHost.automaticAdoption(
+                configured: .weType,
+                detectedBundleID: weType,
+                inputSourceBundleID: weType,
+                lastAdoptedBundleID: nil
+            ) == nil,
+            "an explicit host selection is never overridden"
+        )
+        c.expect(
+            VoiceInputDefaults.triggerKey(for: .weType) == .function
+                && VoiceInputDefaults.triggerStyle(for: .weType) == .pushToTalk
+                && VoiceInputDefaults.triggerKey(for: .doubao) == .option
+                && VoiceInputDefaults.triggerStyle(for: .doubao) == .tapToggle,
+            "adopted hosts carry the matching trigger defaults"
         )
     }
 }
