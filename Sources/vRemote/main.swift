@@ -196,6 +196,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         x6BLE.onAudioStopped = { [weak self] reason in
             self?.x6Session.remoteAudioStopped(remote: .x6, reason: reason)
         }
+        x6BLE.onFirstAudioFrame = { [weak self] in
+            self?.x6Session.remoteAudioFrameReceived(remote: .x6)
+        }
         x6BLE.onMicrophoneOpenFailed = { [weak self] code in
             self?.x6Session.remoteMicrophoneOpenFailed(
                 remote: .x6,
@@ -253,6 +256,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 reason: reason
             )
         }
+        chromecastBLE.onFirstAudioFrame = { [weak self] in
+            self?.x6Session.remoteAudioFrameReceived(remote: .chromecast)
+        }
         chromecastBLE.onMicrophoneOpenFailed = { [weak self] code in
             self?.x6Session.remoteMicrophoneOpenFailed(
                 remote: .chromecast,
@@ -268,6 +274,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         x6Session.onMicrophoneCloseRequested = { [weak self] in
             self?.closeAllRemoteMicrophones()
+        }
+        x6Session.onRemoteMicrophoneCloseRequested = { [weak self] remote in
+            switch remote {
+            case .x6: self?.x6BLE.closeMicrophone(force: true)
+            case .chromecast: self?.chromecastBLE.closeMicrophone(force: true)
+            }
         }
         x6Session.onMicrophoneOpenRequested = {
             [weak self] remote, bypassDebounce in
