@@ -384,6 +384,9 @@ final class X6SessionCoordinator {
 
         guard sessionRemote == remote else { return }
         sessionRemote = preferredRemoteProvider?()
+        // A provider that still names the remote which just disconnected is
+        // not a replacement; treat it as "nothing left to carry the session".
+        if sessionRemote == remote { sessionRemote = nil }
         guard phase == .opening || phase == .open else { return }
         guard let replacement = sessionRemote else {
             // Nothing can carry audio for this session any more. Leaving the
@@ -490,6 +493,25 @@ final class X6SessionCoordinator {
         }
         reconcileSoon(after: 0.03)
         reconcileSoon(after: 0.15)
+    }
+
+    /// A physical trigger press turned out to be part of a keyboard shortcut
+    /// (for example ⌥+← or ⌥+Delete). The DOWN edge had already opened the
+    /// session optimistically, so undo that state instead of leaving the
+    /// compatibility-mode phase latched open with no recognition running.
+    func triggerComboObserved() {
+        guard phase == .opening || phase == .open,
+              owner == .keyboard
+        else { return }
+        generation &+= 1
+        cancelScheduledWork()
+        phase = .closed
+        owner = .none
+        sessionRemote = nil
+        physicalVoiceGestures.removeAll()
+        closeRouteAndTransports()
+        print("[VOICE-SESSION] keyboard combo ignored; opening cancelled")
+        publish("组合键已忽略")
     }
 
     // MARK: - Lifecycle / manual control

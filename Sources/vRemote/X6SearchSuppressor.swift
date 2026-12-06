@@ -19,6 +19,8 @@ final class X6SearchSuppressor {
     private(set) var isAvailable = false
     var onTriggerDownObserved: ((Bool) -> Void)?
     var onTriggerUpObserved: ((Bool) -> Void)?
+    /// A trigger press turned out to be part of a keyboard shortcut.
+    var onTriggerComboObserved: (() -> Void)?
     // X6 can deliver the HID report roughly a second before macOS emits the
     // corresponding native Search action. Keep the gate open long enough for
     // that delayed event, while still limiting suppression to the current
@@ -60,7 +62,6 @@ final class X6SearchSuppressor {
                 if let tapPort = suppressor.tapPort {
                     CGEvent.tapEnable(tap: tapPort, enable: true)
                 }
-                Key.syntheticObservationAvailable = suppressor.tapPort != nil
                 return Unmanaged.passRetained(event)
             }
 
@@ -69,9 +70,6 @@ final class X6SearchSuppressor {
             ) == Key.syntheticMarker
 
             if isSynthetic {
-                let trigger = AppStorage.inputTriggerKey
-                let isDown = event.flags.contains(trigger.flag)
-                Key.noteSyntheticEdge(isDown: isDown)
                 print(
                     "[X6-FILTER] delivered synthetic Option " +
                     "type=\(type.rawValue) " +
@@ -127,7 +125,6 @@ final class X6SearchSuppressor {
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        Key.syntheticObservationAvailable = true
         print("[X6-FILTER] native Search suppression ready")
     }
 
@@ -150,7 +147,6 @@ final class X6SearchSuppressor {
         triggerKeysDown.removeAll()
         comboTainted.removeAll()
         notifiedDown.removeAll()
-        Key.syntheticObservationAvailable = false
         if let tapPort {
             CGEvent.tapEnable(tap: tapPort, enable: false)
         }
@@ -183,15 +179,19 @@ final class X6SearchSuppressor {
            !Self.modifierKeyCodes.contains(keyCode),
            !triggerKeysDown.isEmpty
         {
-            let tainted = triggerKeysDown.filter { !comboTainted.contains($0) }
-            if !tainted.isEmpty {
-                comboTainted.formUnion(tainted)
+            let newlyTainted = triggerKeysDown.filter { !comboTainted.contains($0) }
+            if !newlyTainted.isEmpty {
+                comboTainted.formUnion(newlyTainted)
                 print(
                     "[OPTION-RAW] combo detected keyCode=0x" +
                     String(keyCode, radix: 16) +
                     " taints=" +
-                    tainted.map { "0x" + String($0, radix: 16) }.joined(separator: ",")
+                    newlyTainted.map { "0x" + String($0, radix: 16) }
+                        .joined(separator: ",")
                 )
+                if newlyTainted.contains(where: { notifiedDown.contains($0) }) {
+                    onTriggerComboObserved?()
+                }
             }
         }
 

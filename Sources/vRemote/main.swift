@@ -168,6 +168,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         x6SearchSuppressor.onTriggerUpObserved = { [weak self] synthetic in
             self?.x6Session.triggerUpObserved(isSynthetic: synthetic)
         }
+        x6SearchSuppressor.onTriggerComboObserved = { [weak self] in
+            self?.x6Session.triggerComboObserved()
+        }
         x6BLE.onConnectionChanged = { [weak self] connected in
             self?.x6BLEConnected = connected
             AppAnalytics.signal(

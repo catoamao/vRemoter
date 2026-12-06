@@ -142,6 +142,9 @@ enum VoiceSessionSelfTest {
         testDebouncedRetry(checks)
         testCompatOpenSurvivesVerification(checks)
         testCompatKeyboardPushToTalk(checks)
+        testCompatComboCancelsOpening(checks)
+        testDisconnectClosesSession(checks)
+        testDisconnectKeepsSessionWithReplacement(checks)
         emit("[SELF-TEST] completed failures=\(checks.failures)")
         return checks.failures == 0
     }
@@ -332,6 +335,90 @@ enum VoiceSessionSelfTest {
         c.expect(
             h.coordinator.debugSnapshot.phase == "closed",
             "compat close verification finishes"
+        )
+    }
+    private static func testCompatComboCancelsOpening(_ c: CheckContext) {
+        let h = Harness(compatibility: true)
+        h.coordinator.triggerDownObserved(isSynthetic: false)
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "opening",
+            "compat keyboard DOWN begins opening"
+        )
+        c.expect(h.routeChanges.last == true, "keyboard DOWN activates remote route")
+        h.coordinator.triggerComboObserved()
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "closed",
+            "combo shortcut cancels the optimistic opening"
+        )
+        c.expect(
+            h.routeChanges.last == false,
+            "combo shortcut deactivates the remote route"
+        )
+        c.expect(
+            h.triggerTapCount == 0,
+            "combo shortcut synthesizes no extra trigger"
+        )
+        h.beginChromecastPress()
+        h.advance(0.15)
+        h.endChromecastPress()
+        h.coordinator.remoteAudioStarted(remote: .chromecast, reason: 0x00)
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "opening",
+            "an ordinary gesture still opens after a cancelled combo"
+        )
+    }
+
+    private static func testDisconnectClosesSession(_ c: CheckContext) {
+        let h = Harness(compatibility: true)
+        h.beginChromecastPress()
+        h.advance(0.15)
+        h.endChromecastPress()
+        h.coordinator.remoteAudioStarted(remote: .chromecast, reason: 0x00)
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "opening",
+            "session is active before disconnect"
+        )
+        h.coordinator.remoteDisconnected(.chromecast)
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "closing",
+            "disconnect without a replacement begins closing"
+        )
+        c.expect(
+            h.triggerTapCount == 2,
+            "disconnect sends exactly one close trigger"
+        )
+        RunLoop.current.run(until: Date().addingTimeInterval(1.4))
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "closed",
+            "disconnect close verification finishes"
+        )
+        c.expect(
+            h.routeChanges.last == false,
+            "disconnect shuts down the remote route"
+        )
+    }
+
+    private static func testDisconnectKeepsSessionWithReplacement(
+        _ c: CheckContext
+    ) {
+        let h = Harness(compatibility: true)
+        h.beginChromecastPress()
+        h.advance(0.15)
+        h.endChromecastPress()
+        h.coordinator.remoteAudioStarted(remote: .chromecast, reason: 0x00)
+        h.preferredRemote = .x6
+        h.coordinator.remoteDisconnected(.chromecast)
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "opening",
+            "disconnect with a replacement keeps the session"
+        )
+        c.expect(
+            h.openRequests.last?.0 == .x6,
+            "replacement remote receives the open request"
+        )
+        c.expect(
+            h.triggerTapCount == 1,
+            "replacement does not synthesize another toggle"
         )
     }
 }
