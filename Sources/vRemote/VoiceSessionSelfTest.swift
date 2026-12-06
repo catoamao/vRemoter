@@ -42,6 +42,11 @@ enum VoiceSessionSelfTest {
         let coordinator: X6SessionCoordinator
         var clock = Date(timeIntervalSince1970: 1_000)
         var triggerTapCount = 0
+        var triggerEvents = [String]()
+        // Mutable so a test can emulate an automatic host adoption that
+        // rewrites the user defaults in the middle of a live session.
+        var triggerKey: InputTriggerKey = .option
+        var triggerStyle: VoiceTriggerStyle
         var routeChanges = [Bool]()
         var openRequests = [(VoiceRemoteID, Bool)]()
         var closeRequestCount = 0
@@ -55,23 +60,29 @@ enum VoiceSessionSelfTest {
             style: VoiceTriggerStyle = .tapToggle
         ) {
             doubao = FakeDoubaoState(state: initialState)
+            triggerStyle = style
             var routeSink: ((Bool) -> Void)?
-            var triggerSink: (() -> Void)?
+            var triggerSink: ((String) -> Void)?
+            var keyProvider: (() -> InputTriggerKey)?
+            var styleProvider: (() -> VoiceTriggerStyle)?
             var nowSink: (() -> Date)?
             coordinator = X6SessionCoordinator(
                 doubaoState: doubao,
                 setRemoteRouteActive: { routeSink?($0) },
-                triggerTap: { triggerSink?() },
-                triggerStyle: { style },
+                triggerTap: { triggerSink?("tap:\($0.rawValue)") },
+                triggerDown: { triggerSink?("down:\($0.rawValue)") },
+                triggerUp: { triggerSink?("up:\($0.rawValue)") },
+                triggerKey: { keyProvider?() ?? .option },
+                triggerStyle: { styleProvider?() ?? .tapToggle },
                 compatibility: { compatibility },
                 now: { nowSink?() ?? Date(timeIntervalSince1970: 0) }
             )
             routeSink = { [weak self] active in
                 self?.routeChanges.append(active)
             }
-            triggerSink = { [weak self] in
-                self?.triggerTapCount += 1
-            }
+            triggerSink = { [weak self] event in self?.record(event) }
+            keyProvider = { [weak self] in self?.triggerKey ?? .option }
+            styleProvider = { [weak self] in self?.triggerStyle ?? .tapToggle }
             nowSink = { [weak self] in
                 self?.clock ?? Date(timeIntervalSince1970: 0)
             }
@@ -97,6 +108,11 @@ enum VoiceSessionSelfTest {
 
         func advance(_ seconds: TimeInterval) {
             clock = clock.addingTimeInterval(seconds)
+        }
+
+        private func record(_ event: String) {
+            triggerEvents.append(event)
+            if event.hasPrefix("tap:") { triggerTapCount += 1 }
         }
 
         func beginChromecastPress() {
@@ -151,6 +167,9 @@ enum VoiceSessionSelfTest {
         testDisconnectKeepsSessionWithReplacement(checks)
         testAutomaticHostAdoption(checks)
         testSessionOpenHookFiresOnce(checks)
+        testSessionLocksPushToTalkAgainstGlobalChange(checks)
+        testSessionLocksTapToggleAgainstGlobalChange(checks)
+        testRemoteStopUsesLockedPushToTalkStyle(checks)
         emit("[SELF-TEST] completed failures=\(checks.failures)")
         return checks.failures == 0
     }
@@ -488,6 +507,88 @@ enum VoiceSessionSelfTest {
         c.expect(
             h.sessionWillOpenCount == 1,
             "session-open hook is not re-read when the session closes"
+        )
+    }
+
+    /// Emulates the compatibility poller adopting a different host while a
+    /// push-to-talk session is live: the closing edge must still be Fn UP.
+    private static func testSessionLocksPushToTalkAgainstGlobalChange(
+        _ c: CheckContext
+    ) {
+        let h = Harness(compatibility: true, style: .pushToTalk)
+        h.triggerKey = .function
+        h.beginChromecastPress()
+        c.expect(
+            h.triggerEvents == ["down:function"],
+            "push-to-talk session opens with the locked Fn key"
+        )
+
+        h.triggerStyle = .tapToggle
+        h.triggerKey = .option
+        h.advance(0.70)
+        h.endChromecastPress()
+        c.expect(
+            h.triggerEvents == ["down:function", "up:function"],
+            "global style change mid-session still sends Fn UP, not a tap"
+        )
+        c.expect(
+            h.triggerTapCount == 0,
+            "no tap is emitted after a mid-session style change"
+        )
+    }
+
+    /// Reverse direction: a tap-toggle session must not turn into a held Fn
+    /// key when the global trigger switches to push-to-talk mid-session.
+    private static func testSessionLocksTapToggleAgainstGlobalChange(
+        _ c: CheckContext
+    ) {
+        let h = Harness(compatibility: true, style: .tapToggle)
+        h.beginChromecastPress()
+        c.expect(
+            h.triggerEvents == ["tap:option"],
+            "tap-toggle session opens with the locked Option key"
+        )
+
+        h.triggerStyle = .pushToTalk
+        h.triggerKey = .function
+        h.advance(0.70)
+        h.endChromecastPress()
+        c.expect(
+            h.triggerEvents == ["tap:option", "tap:option"],
+            "global style change mid-session still sends a paired Option tap"
+        )
+        c.expect(
+            h.triggerTapCount == 2,
+            "tap-toggle close sends exactly one additional tap"
+        )
+    }
+
+    /// A remote AUDIO_STOP that is not a physical key release also has to use
+    /// the locked style; otherwise the synthetic DOWN stays held forever.
+    private static func testRemoteStopUsesLockedPushToTalkStyle(
+        _ c: CheckContext
+    ) {
+        let h = Harness(compatibility: true, style: .pushToTalk)
+        h.triggerKey = .function
+        h.beginChromecastPress()
+        h.triggerStyle = .tapToggle
+        h.triggerKey = .option
+        h.coordinator.remoteAudioStopped(remote: .chromecast, reason: 0x00)
+
+        c.expect(
+            h.triggerEvents == ["down:function", "up:function"],
+            "remote STOP closes with the locked push-to-talk UP"
+        )
+        c.expect(
+            h.coordinator.debugSnapshot.phase == "closing",
+            "locked push-to-talk release enters closing"
+        )
+
+        h.doubao.emit(.unavailable)
+        h.beginChromecastPress()
+        c.expect(
+            h.triggerEvents == ["down:function", "up:function", "tap:option"],
+            "a new session uses the new global configuration after close"
         )
     }
 }

@@ -71,9 +71,10 @@ final class X6SessionCoordinator {
 
     private let doubaoState: any DoubaoAudioStateProviding
     private let setRemoteRouteActive: (Bool) -> Void
-    private let triggerTap: () -> Void
-    private let triggerDown: () -> Void
-    private let triggerUp: () -> Void
+    private let triggerTap: (InputTriggerKey) -> Void
+    private let triggerDown: (InputTriggerKey) -> Void
+    private let triggerUp: (InputTriggerKey) -> Void
+    private let triggerKeyProvider: () -> InputTriggerKey
     private let triggerStyleProvider: () -> VoiceTriggerStyle
     private let compatibilityProvider: () -> Bool
     private let now: () -> Date
@@ -83,6 +84,13 @@ final class X6SessionCoordinator {
     private var generation: UInt64 = 0
     private var routeActive = false
     private var sessionRemote: VoiceRemoteID?
+
+    /// Trigger configuration captured once when the session opens. The
+    /// compatibility poller can adopt a different host mid-session; a
+    /// synthetic DOWN and its matching UP must still use one configuration.
+    private var sessionTriggerKey: InputTriggerKey?
+    private var sessionTriggerStyle: VoiceTriggerStyle?
+
     private var streamingRemotes = Set<VoiceRemoteID>()
     private var openRequestedRemote: VoiceRemoteID?
     private var openRequestedAttempt = 1
@@ -114,9 +122,12 @@ final class X6SessionCoordinator {
         setRemoteRouteActive: @escaping (Bool) -> Void = {
             AudioPipe.shared.setRemoteActive($0)
         },
-        triggerTap: @escaping () -> Void = { Key.triggerTap() },
-        triggerDown: @escaping () -> Void = { Key.triggerDown() },
-        triggerUp: @escaping () -> Void = { Key.triggerUp() },
+        triggerTap: @escaping (InputTriggerKey) -> Void = { Key.triggerTap($0) },
+        triggerDown: @escaping (InputTriggerKey) -> Void = { Key.triggerDown($0) },
+        triggerUp: @escaping (InputTriggerKey) -> Void = { Key.triggerUp($0) },
+        triggerKey: @escaping () -> InputTriggerKey = {
+            AppStorage.inputTriggerKey
+        },
         triggerStyle: @escaping () -> VoiceTriggerStyle = {
             AppStorage.voiceTriggerStyle
         },
@@ -128,6 +139,7 @@ final class X6SessionCoordinator {
         self.triggerTap = triggerTap
         self.triggerDown = triggerDown
         self.triggerUp = triggerUp
+        self.triggerKeyProvider = triggerKey
         self.triggerStyleProvider = triggerStyle
         self.compatibilityProvider = compatibility
         self.now = now
@@ -156,6 +168,24 @@ final class X6SessionCoordinator {
     /// synthetic trigger is emitted. Compatibility mode uses it to read the
     /// live keyboard input source instead of relying on the 2s poll cache.
     var onSessionWillOpen: (() -> Void)?
+
+    /// Resolve the live input source first (the hook may adopt a new host and
+    /// rewrite the user defaults), then freeze that result for this session.
+    private func captureSessionTrigger() {
+        let key = triggerKeyProvider()
+        let style = triggerStyleProvider()
+        sessionTriggerKey = key
+        sessionTriggerStyle = style
+        print(
+            "[TRIGGER] session locked key=\(key.title) " +
+            "style=\(style.rawValue)"
+        )
+    }
+
+    private func clearSessionTrigger() {
+        sessionTriggerKey = nil
+        sessionTriggerStyle = nil
+    }
 
     func remoteAudioStarted(
         remote: VoiceRemoteID,
@@ -337,7 +367,7 @@ final class X6SessionCoordinator {
 
         // Push-to-talk: lifting the remote voice key ends the utterance, so
         // recognition has to close with it instead of staying latched.
-        if usesPushToTalk, phase == .opening || phase == .open {
+        if sessionUsesPushToTalk, phase == .opening || phase == .open {
             print(
                 "[VOICE-SESSION] push-to-talk release remote=\(remote.rawValue)"
             )
@@ -490,7 +520,7 @@ final class X6SessionCoordinator {
         // reliable end-of-utterance signal, so close on it instead of waiting
         // for a capture-state reconciliation that can never arrive.
         if compatibilityProvider(),
-           usesPushToTalk,
+           sessionUsesPushToTalk,
            phase == .opening || phase == .open
         {
             closeRecognitionFromRemote(reason: "push-to-talk release (compat)")
@@ -513,6 +543,7 @@ final class X6SessionCoordinator {
         phase = .closed
         owner = .none
         sessionRemote = nil
+        clearSessionTrigger()
         physicalVoiceGestures.removeAll()
         closeRouteAndTransports()
         print("[VOICE-SESSION] keyboard combo ignored; opening cancelled")
@@ -529,6 +560,7 @@ final class X6SessionCoordinator {
         sessionRemote = nil
         physicalVoiceGestures.removeAll()
         releaseHeldTrigger()
+        clearSessionTrigger()
         closeRouteAndTransports()
         publish("已手动关闭")
     }
@@ -612,6 +644,10 @@ final class X6SessionCoordinator {
         phase = .open
         owner = .keyboard
         sessionRemote = preferredRemoteProvider?()
+        // The recognition was opened by a real key press, so no synthetic
+        // open trigger is sent. Still freeze the config in case a remote
+        // release later needs a synthetic close trigger.
+        captureSessionTrigger()
         activateRemoteRoute()
         print(
             "[VOICE-SESSION] Doubao external activation adopted " +
@@ -631,6 +667,7 @@ final class X6SessionCoordinator {
 
     private func beginOpeningWithoutRemote() {
         onSessionWillOpen?()
+        captureSessionTrigger()
         generation &+= 1
         cancelScheduledWork()
         phase = .opening
@@ -651,6 +688,7 @@ final class X6SessionCoordinator {
         // emits anything. Once open, the trigger is fixed for the whole
         // session so a push-to-talk DOWN always pairs with the same UP.
         onSessionWillOpen?()
+        captureSessionTrigger()
         generation &+= 1
         cancelScheduledWork()
         phase = .opening
@@ -678,9 +716,14 @@ final class X6SessionCoordinator {
     // MARK: - Trigger emission
 
     /// Doubao toggles on a short modifier tap; WeChat Input Method is driven by
-    /// a held trigger. The configured style decides which one is synthesized.
-    private var usesPushToTalk: Bool {
-        triggerStyleProvider() == .pushToTalk
+    /// a held trigger. An open session always uses its locked style so a
+    /// mid-session host adoption cannot change an in-flight DOWN/UP pair.
+    private var sessionUsesPushToTalk: Bool {
+        (sessionTriggerStyle ?? triggerStyleProvider()) == .pushToTalk
+    }
+
+    private var sessionTrigger: InputTriggerKey {
+        sessionTriggerKey ?? triggerKeyProvider()
     }
 
     /// User-facing name of the input method being driven.
@@ -689,19 +732,19 @@ final class X6SessionCoordinator {
     }
 
     private func sendOpenTrigger() {
-        guard usesPushToTalk else {
-            triggerTap()
+        guard sessionUsesPushToTalk else {
+            triggerTap(sessionTrigger)
             return
         }
         guard !triggerIsHeld else { return }
         triggerIsHeld = true
-        triggerDown()
+        triggerDown(sessionTrigger)
         print("[TRIGGER] push-to-talk DOWN")
     }
 
     private func sendCloseTrigger() {
-        guard usesPushToTalk else {
-            triggerTap()
+        guard sessionUsesPushToTalk else {
+            triggerTap(sessionTrigger)
             return
         }
         releaseHeldTrigger()
@@ -711,7 +754,7 @@ final class X6SessionCoordinator {
     private func releaseHeldTrigger() {
         guard triggerIsHeld else { return }
         triggerIsHeld = false
-        triggerUp()
+        triggerUp(sessionTrigger)
         print("[TRIGGER] push-to-talk UP")
     }
 
@@ -759,6 +802,7 @@ final class X6SessionCoordinator {
         sessionRemote = nil
         physicalVoiceGestures.removeAll()
         releaseHeldTrigger()
+        clearSessionTrigger()
         closeRouteAndTransports()
         print("[VOICE-SESSION] closed reason=\(reason)")
     }
