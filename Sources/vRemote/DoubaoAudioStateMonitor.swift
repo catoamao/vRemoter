@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreAudio
 import Foundation
 
@@ -329,11 +330,30 @@ final class DoubaoAudioStateMonitor {
     /// "ready" can only mean the input-method process is alive. Whether it is
     /// actually capturing is unknowable, so the state machine must never use
     /// `.inactive` to close an open session.
+    ///
+    /// In `automatic` mode the host that matters is the input method the user
+    /// is actually typing with, so the current keyboard input source is
+    /// consulted first instead of always binding the first configured host.
     private func readCompatSnapshot() -> Snapshot {
-        for bundleID in AppStorage.voiceInputHost.bundleIDs {
+        for bundleID in Self.preferredBundleIDs(for: AppStorage.voiceInputHost) {
             guard let app = NSRunningApplication.runningApplications(
                 withBundleIdentifier: bundleID
             ).first(where: { !$0.isTerminated }) else { continue }
+            if activeHostBundleID != bundleID {
+                print(
+                    "[DOUBAO-STATE] 兼容模式绑定输入法 host=\(bundleID) " +
+                    "inputSource=\(Self.currentInputSourceBundleID() ?? "未知")"
+                )
+                if bundleID == VoiceInputHost.weType.bundleIDs.first,
+                   AppStorage.inputTriggerKey != .function
+                {
+                    print(
+                        "[DOUBAO-STATE] ⚠️ 当前输入法为微信输入法，" +
+                        "但触发键仍是 \(AppStorage.inputTriggerKey.title)；" +
+                        "微信输入法只响应 Fn，且需要系统默认输入设备为 vRemoteDr 2ch"
+                    )
+                }
+            }
             activeHostBundleID = bundleID
             return Snapshot(
                 state: .inactive,
@@ -345,6 +365,28 @@ final class DoubaoAudioStateMonitor {
         }
         activeHostBundleID = nil
         return emptySnapshot(state: .unavailable)
+    }
+
+    /// Configured hosts, with the currently selected input source moved first
+    /// when `automatic` mode covers it.
+    static func preferredBundleIDs(for host: VoiceInputHost) -> [String] {
+        let configured = host.bundleIDs
+        guard host == .automatic,
+              let current = currentInputSourceBundleID(),
+              configured.contains(current)
+        else { return configured }
+        return [current] + configured.filter { $0 != current }
+    }
+
+    /// Bundle ID of the keyboard input source the user is currently typing
+    /// with, or nil when it cannot be determined.
+    static func currentInputSourceBundleID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?
+            .takeRetainedValue(),
+            let pointer = TISGetInputSourceProperty(source, kTISPropertyBundleID)
+        else { return nil }
+        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue()
+            as String
     }
 
     private func emptySnapshot(state: State) -> Snapshot {

@@ -370,6 +370,10 @@ final class X6SessionCoordinator {
     func remoteDisconnected(_ remote: VoiceRemoteID) {
         streamingRemotes.remove(remote)
         physicalVoiceGestures.removeValue(forKey: remote)
+        cancelFirstFrameWatchdog(for: remote)
+        if reopenAfterStop?.remote == remote {
+            reopenAfterStop = nil
+        }
         if openRequestedRemote == remote {
             openRequestedRemote = nil
             openRetryWorkItem?.cancel()
@@ -380,9 +384,20 @@ final class X6SessionCoordinator {
 
         guard sessionRemote == remote else { return }
         sessionRemote = preferredRemoteProvider?()
-        guard phase == .opening || phase == .open,
-              let replacement = sessionRemote
-        else { return }
+        guard phase == .opening || phase == .open else { return }
+        guard let replacement = sessionRemote else {
+            // Nothing can carry audio for this session any more. Leaving the
+            // phase latched open kept the audio route and the input method
+            // running for minutes after a disconnect, and the next gesture was
+            // then interpreted as "already recording" and closed instead of
+            // opened. Close the session so the next gesture starts clean.
+            print(
+                "[VOICE-SESSION] no replacement remote after disconnect " +
+                "remote=\(remote.rawValue); closing session"
+            )
+            beginClosing(sendTrigger: true, reason: "remote disconnected")
+            return
+        }
         requestRemoteTransportOpen(
             replacement,
             bypassDebounce: false,

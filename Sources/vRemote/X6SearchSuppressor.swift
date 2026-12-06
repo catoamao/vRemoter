@@ -10,6 +10,12 @@ final class X6SearchSuppressor {
     private var tapPort: CFMachPort?
     private var armedUntil = Date.distantPast
     private var triggerKeysDown = Set<Int64>()
+    /// Trigger key codes whose current press is part of a keyboard shortcut
+    /// (another non-modifier key was pressed while the trigger was held).
+    private var comboTainted = Set<Int64>()
+    /// Trigger key codes whose press has already been reported to the
+    /// coordinator, so the matching release must still be reported.
+    private var notifiedDown = Set<Int64>()
     private(set) var isAvailable = false
     var onTriggerDownObserved: ((Bool) -> Void)?
     var onTriggerUpObserved: ((Bool) -> Void)?
@@ -47,9 +53,14 @@ final class X6SearchSuppressor {
             if type == .tapDisabledByTimeout
                 || type == .tapDisabledByUserInput
             {
+                print(
+                    "[X6-FILTER] ⚠️ event tap disabled " +
+                    (type == .tapDisabledByTimeout ? "by timeout" : "by user input")
+                )
                 if let tapPort = suppressor.tapPort {
                     CGEvent.tapEnable(tap: tapPort, enable: true)
                 }
+                Key.syntheticObservationAvailable = suppressor.tapPort != nil
                 return Unmanaged.passRetained(event)
             }
 
@@ -58,6 +69,9 @@ final class X6SearchSuppressor {
             ) == Key.syntheticMarker
 
             if isSynthetic {
+                let trigger = AppStorage.inputTriggerKey
+                let isDown = event.flags.contains(trigger.flag)
+                Key.noteSyntheticEdge(isDown: isDown)
                 print(
                     "[X6-FILTER] delivered synthetic Option " +
                     "type=\(type.rawValue) " +
@@ -113,6 +127,7 @@ final class X6SearchSuppressor {
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        Key.syntheticObservationAvailable = true
         print("[X6-FILTER] native Search suppression ready")
     }
 
@@ -125,17 +140,30 @@ final class X6SearchSuppressor {
 
     func triggerConfigurationDidChange() {
         triggerKeysDown.removeAll()
+        comboTainted.removeAll()
+        notifiedDown.removeAll()
         print("[INPUT-TRIGGER] listening for \(AppStorage.inputTriggerKey.title)")
     }
 
     func stop() {
         armedUntil = .distantPast
         triggerKeysDown.removeAll()
+        comboTainted.removeAll()
+        notifiedDown.removeAll()
+        Key.syntheticObservationAvailable = false
         if let tapPort {
             CGEvent.tapEnable(tap: tapPort, enable: false)
         }
         tapPort = nil
     }
+
+    private static let modifierKeyCodes: Set<Int64> = {
+        var codes = Set<Int64>([0x39]) // caps lock
+        for key in InputTriggerKey.allCases {
+            codes.formUnion(key.keyCodes)
+        }
+        return codes
+    }()
 
     private func observeTriggerEvent(
         type: CGEventType,
@@ -147,6 +175,26 @@ final class X6SearchSuppressor {
         // before posting. Observing them again here would execute the same
         // microphone transition twice.
         guard !isSynthetic else { return }
+
+        // A shortcut such as ⌥+← or ⌥+Delete also starts with a trigger press.
+        // Mark every held trigger key as part of a combination so the
+        // coordinator never treats it as a voice gesture.
+        if (type == .keyDown || type == .keyUp),
+           !Self.modifierKeyCodes.contains(keyCode),
+           !triggerKeysDown.isEmpty
+        {
+            let tainted = triggerKeysDown.filter { !comboTainted.contains($0) }
+            if !tainted.isEmpty {
+                comboTainted.formUnion(tainted)
+                print(
+                    "[OPTION-RAW] combo detected keyCode=0x" +
+                    String(keyCode, radix: 16) +
+                    " taints=" +
+                    tainted.map { "0x" + String($0, radix: 16) }.joined(separator: ",")
+                )
+            }
+        }
+
         let trigger = AppStorage.inputTriggerKey
         guard trigger.keyCodes.contains(keyCode) else { return }
 
@@ -188,9 +236,25 @@ final class X6SearchSuppressor {
         )
         if isDown {
             guard triggerKeysDown.insert(keyCode).inserted else { return }
+            if comboTainted.contains(keyCode) {
+                print(
+                    "[OPTION-RAW] combo press ignored keyCode=0x" +
+                    String(keyCode, radix: 16)
+                )
+                return
+            }
+            notifiedDown.insert(keyCode)
             onTriggerDownObserved?(isSynthetic)
         } else {
             guard triggerKeysDown.remove(keyCode) != nil else { return }
+            comboTainted.remove(keyCode)
+            guard notifiedDown.remove(keyCode) != nil else {
+                print(
+                    "[OPTION-RAW] combo release ignored keyCode=0x" +
+                    String(keyCode, radix: 16)
+                )
+                return
+            }
             onTriggerUpObserved?(isSynthetic)
         }
     }
