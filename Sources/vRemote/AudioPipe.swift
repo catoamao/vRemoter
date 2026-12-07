@@ -380,8 +380,8 @@ final class AudioPipe: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         guard !resampled.isEmpty else { return }
 
         stateLock.lock()
-        let sourceEnabled = source == .mac ? macInputEnabled : remoteInputEnabled
-        guard mixActive, sourceEnabled else {
+        let shouldEnqueue = source == .mac ? macInputEnabled : (mixActive && remoteInputEnabled)
+        guard shouldEnqueue else {
             stateLock.unlock()
             return
         }
@@ -506,9 +506,13 @@ final class AudioPipe: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
                     )
                 }
             }
+            compactRemoteBufferIfNeededLocked()
+        }
 
+        if macInputEnabled {
             let macAvailable = pendingMac.count - pendingMacIndex
-            let macReady = max(0, macAvailable - Self.macAlignmentDelayFrames)
+            let alignmentDelay = mixActive ? Self.macAlignmentDelayFrames : 0
+            let macReady = max(0, macAvailable - alignmentDelay)
             if macReady > 0 {
                 macTaken = min(frameCount, macReady)
                 mac.replaceSubrange(
@@ -517,8 +521,6 @@ final class AudioPipe: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
                 )
                 pendingMacIndex += macTaken
             }
-
-            compactRemoteBufferIfNeededLocked()
             compactMacBufferIfNeededLocked()
         }
         renderCallbackCount += 1
